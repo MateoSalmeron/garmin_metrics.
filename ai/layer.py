@@ -85,15 +85,21 @@ def _month_es(m: int) -> str:
 # ── POC implementation ────────────────────────────────────────────────────────
 
 def _call_claude_print(prompt: str) -> str:
+    # Pass prompt via stdin to avoid OS "Argument list too long" (E2BIG)
+    # when the context grows large (6 months data + races + plan + history).
     result = subprocess.run(
-        ["claude", "--print", prompt],
+        ["claude", "--print"],
+        input=prompt,
         capture_output=True,
         text=True,
         timeout=180,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"claude --print failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+        raise RuntimeError(result.stderr.strip() or "claude returned no output")
+    output = result.stdout.strip()
+    if not output:
+        raise RuntimeError("claude returned an empty response")
+    return output
 
 
 # ── Production implementation (Phase 4) ──────────────────────────────────────

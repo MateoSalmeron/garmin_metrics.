@@ -95,6 +95,17 @@ def _history_load_raw() -> list[dict]:
         return []
 
 
+def _friendly_error(e: Exception) -> str:
+    msg = str(e)
+    if "Argument list too long" in msg:
+        return "El contexto es demasiado largo. Prueba /sync para refrescar los datos e inténtalo de nuevo."
+    if "timed out" in msg.lower() or "timeout" in msg.lower() or "TimeoutExpired" in type(e).__name__:
+        return "Claude tardó demasiado en responder (límite 3 min). Inténtalo de nuevo."
+    if "empty response" in msg or "no output" in msg:
+        return "Claude no devolvió respuesta. Inténtalo de nuevo en un momento."
+    return f"Error: {msg}"
+
+
 def _load_journal_recent(days: int = 14) -> list[dict]:
     if not JOURNAL_FILE.exists():
         return []
@@ -124,36 +135,36 @@ async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not CURRENT_METRICS.exists():
         await update.message.reply_text("No metrics yet — run /sync first.")
         return
-    await _typing(update, context)
     try:
+        await _typing(update, context)
         prompt = build_prompt("status")
         await _send_long(update.message, ask_claude(prompt))
     except Exception as e:
         log.exception("estado failed")
-        await update.message.reply_text(f"Error: {e}")
+        await update.message.reply_text(_friendly_error(e))
 
 
 async def cmd_analizar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not CURRENT_METRICS.exists():
         await update.message.reply_text("No metrics yet — run /sync first.")
         return
-    await update.message.reply_text("Analizando los últimos 6 meses... (puede tardar un momento)")
-    await _typing(update, context)
     try:
+        await update.message.reply_text("Analizando los últimos 6 meses... (puede tardar un momento)")
+        await _typing(update, context)
         prompt = build_prompt("analysis", extra={"journal_recent": _load_journal_recent()})
         await _send_long(update.message, ask_claude(prompt))
     except Exception as e:
         log.exception("analizar failed")
-        await update.message.reply_text(f"Error: {e}")
+        await update.message.reply_text(_friendly_error(e))
 
 
 async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not CURRENT_METRICS.exists():
         await update.message.reply_text("No metrics yet — run /sync first.")
         return
-    await update.message.reply_text("Generando resumen y predicciones...")
-    await _typing(update, context)
     try:
+        await update.message.reply_text("Generando resumen y predicciones...")
+        await _typing(update, context)
         profile = _load_profile()
         next_race = _next_a_race(profile)
         extra = {"next_a_race": next_race}
@@ -163,7 +174,7 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _send_long(update.message, ask_claude(prompt))
     except Exception as e:
         log.exception("resumen failed")
-        await update.message.reply_text(f"Error: {e}")
+        await update.message.reply_text(_friendly_error(e))
 
 
 async def cmd_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -184,13 +195,13 @@ async def cmd_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     weeks = _weeks_until(next_race["date"])
     instructions = " ".join(context.args).strip() if context.args else ""
 
-    msg = f"Generando plan de temporada para *{next_race['name']}* ({weeks} semanas)..."
-    if instructions:
-        msg += f"\n_Instrucciones extra: {instructions}_"
-    msg += "\nEsto puede tardar un poco."
-    await update.message.reply_text(msg, parse_mode="Markdown")
-    await _typing(update, context)
     try:
+        msg = f"Generando plan de temporada para *{next_race['name']}* ({weeks} semanas)..."
+        if instructions:
+            msg += f"\n_Instrucciones extra: {instructions}_"
+        msg += "\nEsto puede tardar un poco."
+        await update.message.reply_text(msg, parse_mode="Markdown")
+        await _typing(update, context)
         extra = {
             "next_a_race":     next_race,
             "weeks_until_race": weeks,
@@ -212,7 +223,7 @@ async def cmd_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception as e:
         log.exception("plan failed")
-        await update.message.reply_text(f"Error: {e}")
+        await update.message.reply_text(_friendly_error(e))
 
 
 async def cmd_guardar_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -236,9 +247,9 @@ async def cmd_ver_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def cmd_dieta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("Generando propuesta nutricional semanal...")
-    await _typing(update, context)
     try:
+        await update.message.reply_text("Generando propuesta nutricional semanal...")
+        await _typing(update, context)
         extra = {"journal_recent": _load_journal_recent(7)}
         prompt = build_prompt("diet", extra=extra)
         diet_text = ask_claude(prompt)
@@ -253,7 +264,7 @@ async def cmd_dieta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
     except Exception as e:
         log.exception("dieta failed")
-        await update.message.reply_text(f"Error: {e}")
+        await update.message.reply_text(_friendly_error(e))
 
 
 async def cmd_ver_dieta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -267,13 +278,13 @@ async def cmd_alerta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not CURRENT_METRICS.exists():
         await update.message.reply_text("No metrics yet — run /sync first.")
         return
-    await _typing(update, context)
     try:
+        await _typing(update, context)
         prompt = build_prompt("overtraining")
         await _send_long(update.message, ask_claude(prompt))
     except Exception as e:
         log.exception("alerta failed")
-        await update.message.reply_text(f"Error: {e}")
+        await update.message.reply_text(_friendly_error(e))
 
 
 async def cmd_nota(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -451,9 +462,9 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def handle_free_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_text = update.message.text
-    _history_append("user", user_text)
-    await _typing(update, context)
     try:
+        _history_append("user", user_text)
+        await _typing(update, context)
         extra = {
             "user_message":   user_text,
             "journal_recent": _load_journal_recent(7),
@@ -471,7 +482,17 @@ async def handle_free_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await _send_long(update.message, response)
     except Exception as e:
         log.exception("free chat failed")
-        await update.message.reply_text(f"Error: {e}")
+        await update.message.reply_text(_friendly_error(e))
+
+
+# ── Global error handler ─────────────────────────────────────────────────────
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    log.error("Unhandled exception in handler", exc_info=context.error)
+    if isinstance(update, Update) and update.message:
+        await update.message.reply_text(
+            "Ha ocurrido un error inesperado. Inténtalo de nuevo o usa /sync para refrescar los datos."
+        )
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -500,6 +521,7 @@ def main() -> None:
     app.add_handler(CommandHandler("registrar_carrera", cmd_registrar_carrera))
     app.add_handler(CommandHandler("help",              cmd_help))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_free_chat))
+    app.add_error_handler(error_handler)
 
     log.info("Bot started. Polling...")
     app.run_polling()
