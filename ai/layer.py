@@ -92,7 +92,7 @@ def _call_claude_print(prompt: str) -> str:
         input=prompt,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=300,  # 5 min — complex plans/analysis can take a while
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "claude returned no output")
