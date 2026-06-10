@@ -20,6 +20,7 @@ from ai.layer import ask_claude, build_prompt
 from races.recorder import build_race_result, load_all_races, save_race
 from config import (
     CONVERSATION_FILE,
+    CURRENT_ANALYSIS,
     CURRENT_DIET,
     CURRENT_METRICS,
     CURRENT_PLAN,
@@ -149,10 +150,19 @@ async def cmd_analizar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text("No metrics yet — run /sync first.")
         return
     try:
-        await update.message.reply_text("Analizando los últimos 6 meses... (puede tardar un momento)")
+        extra = {"journal_recent": _load_journal_recent()}
+        if CURRENT_ANALYSIS.exists():
+            await update.message.reply_text("Actualizando el análisis con los últimos entrenamientos... (puede tardar un momento)")
+            extra["previous_analysis"] = CURRENT_ANALYSIS.read_text()
+            template = "analysis_update"
+        else:
+            await update.message.reply_text("Analizando los últimos 6 meses... (puede tardar un momento)")
+            template = "analysis"
         await _typing(update, context)
-        prompt = build_prompt("analysis", extra={"journal_recent": _load_journal_recent()})
-        await _send_long(update.message, ask_claude(prompt))
+        prompt = build_prompt(template, extra=extra)
+        result = ask_claude(prompt)
+        CURRENT_ANALYSIS.write_text(result)
+        await _send_long(update.message, result)
     except Exception as e:
         log.exception("analizar failed")
         await update.message.reply_text(_friendly_error(e))
@@ -177,12 +187,55 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await update.message.reply_text(_friendly_error(e))
 
 
+async def cmd_semana(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not CURRENT_METRICS.exists():
+        await update.message.reply_text("No metrics yet — run /sync first.")
+        return
+    if not CURRENT_PLAN.exists() and not PENDING_PLAN.exists():
+        await update.message.reply_text("No hay ningún plan activo. Genera uno con /plan.")
+        return
+    try:
+        await update.message.reply_text("Preparando el plan de esta semana...")
+        await _typing(update, context)
+        profile = _load_profile()
+        next_race = _next_a_race(profile)
+        extra: dict = {}
+        if next_race:
+            extra["next_a_race"] = next_race
+            extra["weeks_until_race"] = _weeks_until(next_race["date"])
+        prompt = build_prompt("weekly", extra=extra if extra else None)
+        await _send_long(update.message, ask_claude(prompt))
+    except Exception as e:
+        log.exception("semana failed")
+        await update.message.reply_text(_friendly_error(e))
+
+
+async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not CURRENT_METRICS.exists():
+        await update.message.reply_text("No metrics yet — run /sync first.")
+        return
+    try:
+        await update.message.reply_text("Preparando tu entrenamiento de hoy...")
+        await _typing(update, context)
+        profile = _load_profile()
+        next_race = _next_a_race(profile)
+        extra: dict = {"journal_recent": _load_journal_recent(7)}
+        if next_race:
+            extra["next_a_race"] = next_race
+            extra["weeks_until_race"] = _weeks_until(next_race["date"])
+        prompt = build_prompt("today", extra=extra)
+        await _send_long(update.message, ask_claude(prompt))
+    except Exception as e:
+        log.exception("hoy failed")
+        await update.message.reply_text(_friendly_error(e))
+
+
 async def cmd_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Generate a long-term training plan.
+    """Generate or update the long-term training plan.
 
     Usage:
-      /plan                                        → standard plan for next A race
-      /plan quiero enfocarme más en la natación    → adds extra instructions to the AI
+      /plan                                        → new plan (or update if one exists)
+      /plan quiero enfocarme más en la natación    → with extra instructions
     """
     profile = _load_profile()
     next_race = _next_a_race(profile)
@@ -194,29 +247,36 @@ async def cmd_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     weeks = _weeks_until(next_race["date"])
     instructions = " ".join(context.args).strip() if context.args else ""
+    has_plan = CURRENT_PLAN.exists() or PENDING_PLAN.exists()
 
     try:
-        msg = f"Generando plan de temporada para *{next_race['name']}* ({weeks} semanas)..."
+        if has_plan:
+            msg = f"Actualizando el plan para *{next_race['name']}* con los últimos entrenamientos ({weeks} semanas restantes)..."
+            template = "plan_update"
+        else:
+            msg = f"Generando plan de temporada para *{next_race['name']}* ({weeks} semanas)..."
+            template = "plan"
         if instructions:
-            msg += f"\n_Instrucciones extra: {instructions}_"
+            msg += f"\n_Instrucciones: {instructions}_"
         msg += "\nEsto puede tardar un poco."
         await update.message.reply_text(msg, parse_mode="Markdown")
         await _typing(update, context)
         extra = {
-            "next_a_race":     next_race,
+            "next_a_race":      next_race,
             "weeks_until_race": weeks,
-            "today":           str(date.today()),
+            "today":            str(date.today()),
         }
         if instructions:
             extra["athlete_instructions"] = instructions
-        prompt = build_prompt("plan", extra=extra)
+        prompt = build_prompt(template, extra=extra)
         plan_text = ask_claude(prompt)
         PENDING_PLAN.write_text(plan_text)
         _history_clear()
         _history_append("assistant", plan_text)
         await _send_long(update.message, plan_text)
+        action = "actualizado" if has_plan else "generado"
         await update.message.reply_text(
-            "Plan generado pero *aún no guardado*.\n"
+            f"Plan {action} pero *aún no guardado*.\n"
             "Ajusta lo que quieras — puedes seguir hablando conmigo.\n"
             "Cuando estés conforme escribe /guardar\\_plan.",
             parse_mode="Markdown",
@@ -442,9 +502,11 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "*Comandos disponibles:*\n\n"
         "📡 /sync — Descargar últimos 6 meses de Garmin\n"
         "⚡ /estado — Check rápido de forma actual\n"
-        "🔍 /analizar — Análisis profundo de los últimos 6 meses\n"
+        "🔍 /analizar — Análisis profundo (actualiza el anterior con datos nuevos)\n"
         "📊 /resumen — Resumen + predicciones de tiempos\n\n"
-        "🗓 /plan — Generar plan de temporada (no se guarda hasta que confirmes)\n"
+        "📅 /semana — Plan de entrenamiento de esta semana\n"
+        "🏋 /hoy — Entrenamiento de hoy, bien explicado\n\n"
+        "🗓 /plan — Generar o actualizar el plan de temporada\n"
         "💾 /guardar\\_plan — Guardar el plan cuando estés conforme\n"
         "📋 /ver\\_plan — Ver el plan (guardado o pendiente)\n\n"
         "🥗 /dieta — Propuesta nutricional semanal\n"
@@ -508,6 +570,8 @@ def main() -> None:
     app.add_handler(CommandHandler("estado",        cmd_estado))
     app.add_handler(CommandHandler("analizar",      cmd_analizar))
     app.add_handler(CommandHandler("resumen",       cmd_resumen))
+    app.add_handler(CommandHandler("semana",        cmd_semana))
+    app.add_handler(CommandHandler("hoy",           cmd_hoy))
     app.add_handler(CommandHandler("plan",          cmd_plan))
     app.add_handler(CommandHandler("guardar_plan",  cmd_guardar_plan))
     app.add_handler(CommandHandler("ver_plan",      cmd_ver_plan))

@@ -60,6 +60,7 @@ Garmin Connect (last 6 months)
 │   ├── races/               # one JSON per race result
 │   ├── metrics/current.json # recalculated on every /sync
 │   ├── plans/training/      # current.txt (saved) + pending.txt (draft)
+│   ├── plans/analysis/      # current.txt (last saved analysis)
 │   ├── plans/diet/          # current.txt
 │   ├── history/             # compliance tracking (Phase 2)
 │   ├── conversation.json    # rolling chat history (last 20 messages)
@@ -80,9 +81,11 @@ Garmin Connect (last 6 months)
 |---------|-------------|
 | `/sync` | Download last 6 months from Garmin + recalculate metrics. Clears conversation history. |
 | `/estado` | Quick fitness check (5 lines) |
-| `/analizar` | Deep 6-month analysis — expert coach persona |
+| `/analizar` | Full analysis first time; incremental update on subsequent calls (saves to `plans/analysis/current.txt`) |
 | `/resumen` | Fitness summary + race time predictions (5K→iron) |
-| `/plan [text]` | Generate long-term plan to next A race. Optional inline instructions. Saves to `pending.txt`. |
+| `/semana` | This week's training sessions extracted from the active plan |
+| `/hoy` | Detailed workout recommendation for today, well explained |
+| `/plan [text]` | If no plan exists: generate from scratch. If plan exists: update with recent training. Optional inline instructions. |
 | `/guardar_plan` | Commit pending plan to `current.txt` when satisfied |
 | `/ver_plan` | Show pending (with reminder) or saved plan |
 | `/dieta` | Generate weekly nutrition plan — sports dietitian persona. Saves to `pending`. |
