@@ -23,6 +23,16 @@ _SPORT_MAP = {
     "lap_swimming":        "swimming",
 }
 
+_CATEGORY_KEYWORDS: dict[str, list[str]] = {
+    "threshold": ["umbral", "threshold", "tempo", "lactato", "ritmo de carrera", "4mmol"],
+    "fartlek":   ["fartlek"],
+    "interval":  ["interval", "serie", "repetici", "vo2", "cuestas", "sprint"],
+    "long_run":  ["largo", "long run", "fondo", "rodaje largo", "tirada"],
+    "recovery":  ["recovery", "recupera", "suave", "easy", "regenera", "rodaje suave"],
+    "brick":     ["brick", "transici"],
+    "strength":  ["fuerza", "strength", "gym", "core", "muscula"],
+}
+
 MONTHS_BACK = 6
 
 
@@ -49,6 +59,10 @@ def sync_activities() -> list[dict]:
         activity = _normalize(raw)
         path = ACTIVITIES_DIR / f"{activity['id']}.json"
         if not path.exists():
+            laps = _extract_splits(raw, client, activity["id"])
+            if laps:
+                activity["laps"] = laps
+            activity["workout_category"] = _infer_workout_category(activity["name"], laps)
             path.write_text(json.dumps(activity, indent=2, ensure_ascii=False))
             saved.append(activity)
 
@@ -120,17 +134,36 @@ def _extract_splits(raw: dict, client: Garmin, activity_id: str) -> dict:
 
 def _normalize(raw: dict) -> dict:
     type_key = (raw.get("activityType") or {}).get("typeKey", "other")
+    elevation = raw.get("elevationGain")
     return {
-        "id":           str(raw.get("activityId", "")),
-        "date":         (raw.get("startTimeLocal") or "")[:10],
-        "type":         _SPORT_MAP.get(type_key, type_key),
-        "distance_km":  round((raw.get("distance") or 0) / 1000, 2),
-        "duration_min": round((raw.get("duration") or 0) / 60, 1),
-        "hr_avg":       raw.get("averageHR"),
-        "hr_max":       raw.get("maxHR"),
-        "is_race":      _is_race(raw),
-        "source":       "garmin",
+        "id":               str(raw.get("activityId", "")),
+        "date":             (raw.get("startTimeLocal") or "")[:10],
+        "name":             raw.get("activityName") or "",
+        "type":             _SPORT_MAP.get(type_key, type_key),
+        "distance_km":      round((raw.get("distance") or 0) / 1000, 2),
+        "duration_min":     round((raw.get("duration") or 0) / 60, 1),
+        "hr_avg":           raw.get("averageHR"),
+        "hr_max":           raw.get("maxHR"),
+        "aerobic_te":       raw.get("aerobicTrainingEffect"),
+        "anaerobic_te":     raw.get("anaerobicTrainingEffect"),
+        "elevation_gain_m": round(elevation, 0) if elevation else None,
+        "is_race":          _is_race(raw),
+        "source":           "garmin",
     }
+
+
+def _infer_workout_category(name: str, laps: dict) -> str:
+    lower = name.lower()
+    for category, keywords in _CATEGORY_KEYWORDS.items():
+        if any(kw in lower for kw in keywords):
+            return category
+    # Many very short laps → structured interval session
+    if laps and len(laps) >= 6:
+        lap_vals = list(laps.values())
+        avg_dist = sum(l.get("distance_km", 0) for l in lap_vals) / len(lap_vals)
+        if avg_dist < 0.5:
+            return "interval"
+    return "general"
 
 
 def _seconds_to_time(seconds: int) -> str:

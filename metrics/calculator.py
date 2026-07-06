@@ -62,7 +62,8 @@ def calculate_metrics() -> dict:
             "last_12w":  len(last_12w),
             "last_6m":   len(last_24w),
         },
-        "last_activity": activities[0]["date"] if activities else None,
+        "last_activity":    activities[0]["date"] if activities else None,
+        "recent_sessions":  _recent_sessions(activities, n=15),
     }
 
     CURRENT_METRICS.write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
@@ -117,6 +118,20 @@ def _avg_paces(activities: list[dict]) -> dict:
         paces["swimming_pace_min_per_100m"] = round(s["min"] / (s["km"] * 10), 2)
 
     return paces
+
+
+def _recent_sessions(activities: list[dict], n: int = 15) -> list[dict]:
+    """Compact summary of the most recent sessions for AI context."""
+    _FIELDS = ["date", "name", "type", "workout_category",
+               "distance_km", "duration_min", "hr_avg", "hr_max",
+               "aerobic_te", "anaerobic_te"]
+    result = []
+    for a in activities[:n]:
+        session = {f: a[f] for f in _FIELDS if a.get(f) is not None}
+        if a.get("laps"):
+            session["lap_count"] = len(a["laps"])
+        result.append(session)
+    return result
 
 
 def _hr_zones(activities: list[dict], max_hr: int) -> dict:
