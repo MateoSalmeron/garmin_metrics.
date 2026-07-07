@@ -36,11 +36,12 @@ def calculate_metrics() -> dict:
     week_start      = today - timedelta(days=today.weekday())
     prev_week_start = week_start - timedelta(weeks=1)
 
-    this_week = _filter_period(activities, week_start, today)
+    tomorrow  = today + timedelta(days=1)
+    this_week = _filter_period(activities, week_start, tomorrow)
     prev_week = _filter_period(activities, prev_week_start, week_start)
-    last_4w   = _filter_period(activities, today - timedelta(weeks=4),  today)
-    last_12w  = _filter_period(activities, today - timedelta(weeks=12), today)
-    last_24w  = _filter_period(activities, today - timedelta(weeks=24), today)
+    last_4w   = _filter_period(activities, today - timedelta(weeks=4),  tomorrow)
+    last_12w  = _filter_period(activities, today - timedelta(weeks=12), tomorrow)
+    last_24w  = _filter_period(activities, today - timedelta(weeks=24), tomorrow)
 
     metrics = {
         "generated_at":       str(today),
@@ -122,7 +123,7 @@ def _avg_paces(activities: list[dict]) -> dict:
 
 def _recent_sessions(activities: list[dict], n: int = 15) -> list[dict]:
     """Compact summary of the most recent sessions for AI context."""
-    _FIELDS = ["date", "name", "type", "workout_category",
+    _FIELDS = ["date", "name", "description", "type", "workout_category",
                "distance_km", "duration_min", "hr_avg", "hr_max",
                "aerobic_te", "anaerobic_te"]
     result = []

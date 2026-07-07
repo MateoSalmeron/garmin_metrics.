@@ -46,7 +46,7 @@ def sync_activities() -> list[dict]:
     client = Garmin(username, password)
     client.login()
 
-    end   = datetime.now()
+    end   = datetime.now() + timedelta(days=1)  # +1 so today's activities are included
     start = end - timedelta(days=MONTHS_BACK * 30)
 
     raw_activities = client.get_activities_by_date(
@@ -119,14 +119,19 @@ def _extract_splits(raw: dict, client: Garmin, activity_id: str) -> dict:
             lap_distance_km = round((lap.get("distance") or 0) / 1000, 2)
             lap_duration_s  = lap.get("duration") or 0
             lap_hr          = lap.get("averageHR")
-            result[f"lap_{i}"] = {
-                "distance_km":  lap_distance_km,
-                "time":         _seconds_to_time(int(lap_duration_s)),
-                "hr_avg":       lap_hr,
+            # intensity: ACTIVE=interval, REST=recovery, WARMUP/COOLDOWN=warm-up/cool-down
+            intensity = lap.get("intensity") or lap.get("intensityType") or lap.get("lapTrigger")
+            entry = {
+                "distance_km": lap_distance_km,
+                "time":        _seconds_to_time(int(lap_duration_s)),
+                "hr_avg":      lap_hr,
             }
+            if intensity:
+                entry["intensity"] = intensity
             if lap_distance_km > 0 and lap_duration_s > 0:
                 pace = (lap_duration_s / 60) / lap_distance_km
-                result[f"lap_{i}"]["pace_min_per_km"] = round(pace, 2)
+                entry["pace_min_per_km"] = round(pace, 2)
+            result[f"lap_{i}"] = entry
         return result
     except Exception:
         return {}
@@ -139,6 +144,7 @@ def _normalize(raw: dict) -> dict:
         "id":               str(raw.get("activityId", "")),
         "date":             (raw.get("startTimeLocal") or "")[:10],
         "name":             raw.get("activityName") or "",
+        "description":      raw.get("description") or None,
         "type":             _SPORT_MAP.get(type_key, type_key),
         "distance_km":      round((raw.get("distance") or 0) / 1000, 2),
         "duration_min":     round((raw.get("duration") or 0) / 60, 1),
