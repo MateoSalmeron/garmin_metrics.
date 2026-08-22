@@ -298,7 +298,7 @@ async def cmd_guardar_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def cmd_ver_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if PENDING_PLAN.exists():
-        await update.message.reply_text("_(Este plan está pendiente de guardar — escribe /guardar\\_plan cuando estés conforme)_", parse_mode="Markdown")
+        await update.message.reply_text("⚠️ Plan pendiente de guardar — escribe /guardar_plan cuando estés conforme.")
         await _send_long(update.message, PENDING_PLAN.read_text())
     elif CURRENT_PLAN.exists():
         await _send_long(update.message, CURRENT_PLAN.read_text())
