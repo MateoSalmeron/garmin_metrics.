@@ -1,31 +1,34 @@
 """Race result storage and retrieval.
 
-Each race is saved as a separate JSON file in data/races/.
+Each race is saved as a separate JSON file in the user's races directory.
 File naming: YYYY-MM-DD_slugified-name.json
 """
 
 import json
 import re
-from config import RACES_DIR
+from pathlib import Path
 
 
-def save_race(race: dict) -> None:
-    """Save a race result to data/races/. Overwrites if same date+name exists."""
+def save_race(race: dict, races_dir: Path) -> None:
+    """Save a race result. Overwrites if same date+name exists."""
     date = race.get("date", "unknown")
     slug = _slugify(race.get("name", "race"))
-    (RACES_DIR / f"{date}_{slug}.json").write_text(
+    races_dir.mkdir(parents=True, exist_ok=True)
+    (races_dir / f"{date}_{slug}.json").write_text(
         json.dumps(race, indent=2, ensure_ascii=False)
     )
 
 
-def load_all_races() -> list[dict]:
+def load_all_races(races_dir: Path) -> list[dict]:
     """Return all saved race results sorted by date (most recent first)."""
-    races = [json.loads(f.read_text()) for f in RACES_DIR.glob("*.json")]
+    if not races_dir.exists():
+        return []
+    races = [json.loads(f.read_text()) for f in races_dir.glob("*.json")]
     return sorted(races, key=lambda r: r.get("date", ""), reverse=True)
 
 
-def load_recent_races(n: int = 10) -> list[dict]:
-    return load_all_races()[:n]
+def load_recent_races(races_dir: Path, n: int = 10) -> list[dict]:
+    return load_all_races(races_dir)[:n]
 
 
 def build_race_result(

@@ -12,12 +12,12 @@ import os
 import subprocess
 from datetime import date as _date
 
-from config import CURRENT_METRICS, CURRENT_PLAN, PENDING_PLAN, PROFILE_FILE, PROMPTS_DIR
+from config import PROMPTS_DIR, UserPaths
 from races.recorder import load_all_races
 
 USE_API = os.getenv("USE_API", "false").lower() == "true"
 
-_DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_DAY_NAMES    = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 _DAY_NAMES_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
 
@@ -30,6 +30,7 @@ def ask_claude(prompt: str) -> str:
 
 def build_prompt(
     template_name: str,
+    paths: UserPaths,
     extra: dict | None = None,
     history: list[dict] | None = None,
 ) -> str:
@@ -44,19 +45,19 @@ def build_prompt(
 
     parts = [date_line, (PROMPTS_DIR / f"{template_name}.txt").read_text()]
 
-    if CURRENT_METRICS.exists():
-        parts.append(f"\n## Training metrics\n{CURRENT_METRICS.read_text()}")
+    if paths.current_metrics.exists():
+        parts.append(f"\n## Training metrics\n{paths.current_metrics.read_text()}")
 
-    if PROFILE_FILE.exists():
-        parts.append(f"\n## Athlete profile\n{PROFILE_FILE.read_text()}")
+    if paths.profile_file.exists():
+        parts.append(f"\n## Athlete profile\n{paths.profile_file.read_text()}")
 
     # Prefer pending plan (being refined) over the saved one
-    plan_file = PENDING_PLAN if PENDING_PLAN.exists() else CURRENT_PLAN
+    plan_file = paths.pending_plan if paths.pending_plan.exists() else paths.current_plan
     if plan_file.exists():
-        label = "Training plan (pending approval)" if PENDING_PLAN.exists() else "Current training plan"
+        label = "Training plan (pending approval)" if paths.pending_plan.exists() else "Current training plan"
         parts.append(f"\n## {label}\n{plan_file.read_text()}")
 
-    all_races = load_all_races()
+    all_races = load_all_races(paths.races_dir)
     if all_races:
         parts.append(
             f"\n## Race history (all results, most recent first)\n"
@@ -67,7 +68,7 @@ def build_prompt(
         lines = []
         for msg in history:
             role    = "Usuario" if msg["role"] == "user" else "Asistente"
-            content = msg["content"][:600]  # trim very long messages
+            content = msg["content"][:600]
             lines.append(f"[{role}]: {content}")
         parts.append(f"\n## Conversación reciente\n" + "\n".join(lines))
 
@@ -85,14 +86,12 @@ def _month_es(m: int) -> str:
 # ── POC implementation ────────────────────────────────────────────────────────
 
 def _call_claude_print(prompt: str) -> str:
-    # Pass prompt via stdin to avoid OS "Argument list too long" (E2BIG)
-    # when the context grows large (6 months data + races + plan + history).
     result = subprocess.run(
         ["claude", "--print"],
         input=prompt,
         capture_output=True,
         text=True,
-        timeout=300,  # 5 min — complex plans/analysis can take a while
+        timeout=300,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "claude returned no output")
@@ -105,8 +104,7 @@ def _call_claude_print(prompt: str) -> str:
 # ── Production implementation (Phase 4) ──────────────────────────────────────
 
 def _call_claude_api(prompt: str) -> str:
-    import anthropic  # only imported when USE_API=true
-
+    import anthropic
     client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
     response = client.messages.create(
         model="claude-sonnet-4-6",

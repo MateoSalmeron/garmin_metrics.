@@ -6,32 +6,17 @@ Phase 2 will add CTL/ATL/TSB (chronic/acute training load).
 import json
 from datetime import date, datetime, timedelta
 
-from config import ACTIVITIES_DIR, CURRENT_METRICS, PROFILE_FILE
+from config import UserPaths
 
 SPORTS = ["running", "cycling", "swimming"]
 ZONE_THRESHOLDS = [0.60, 0.70, 0.80, 0.90]
 
 
-def _load_profile() -> dict:
-    if PROFILE_FILE.exists():
-        return json.loads(PROFILE_FILE.read_text())
-    return {}
-
-
-def _resolve_max_hr(profile: dict) -> int:
-    if profile.get("max_hr"):
-        return int(profile["max_hr"])
-    age = profile.get("age")
-    if age:
-        return 220 - int(age)
-    return 185
-
-
-def calculate_metrics() -> dict:
-    profile  = _load_profile()
-    max_hr   = _resolve_max_hr(profile)
-    activities = _load_activities()
-    today    = date.today()
+def calculate_metrics(paths: UserPaths) -> dict:
+    profile    = _load_profile(paths)
+    max_hr     = _resolve_max_hr(profile)
+    activities = _load_activities(paths)
+    today      = date.today()
 
     week_start      = today - timedelta(days=today.weekday())
     prev_week_start = week_start - timedelta(weeks=1)
@@ -63,16 +48,33 @@ def calculate_metrics() -> dict:
             "last_12w":  len(last_12w),
             "last_6m":   len(last_24w),
         },
-        "last_activity":    activities[0]["date"] if activities else None,
-        "recent_sessions":  _recent_sessions(activities, n=15),
+        "last_activity":   activities[0]["date"] if activities else None,
+        "recent_sessions": _recent_sessions(activities, n=15),
     }
 
-    CURRENT_METRICS.write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
+    paths.current_metrics.write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
     return metrics
 
 
-def _load_activities() -> list[dict]:
-    activities = [json.loads(f.read_text()) for f in ACTIVITIES_DIR.glob("*.json")]
+def _load_profile(paths: UserPaths) -> dict:
+    if paths.profile_file.exists():
+        return json.loads(paths.profile_file.read_text())
+    return {}
+
+
+def _resolve_max_hr(profile: dict) -> int:
+    if profile.get("max_hr"):
+        return int(profile["max_hr"])
+    age = profile.get("age")
+    if age:
+        return 220 - int(age)
+    return 185
+
+
+def _load_activities(paths: UserPaths) -> list[dict]:
+    if not paths.activities_dir.exists():
+        return []
+    activities = [json.loads(f.read_text()) for f in paths.activities_dir.glob("*.json")]
     return sorted(activities, key=lambda a: a.get("date", ""), reverse=True)
 
 
@@ -97,7 +99,6 @@ def _volume_by_sport(activities: list[dict]) -> dict:
 
 
 def _avg_paces(activities: list[dict]) -> dict:
-    """Average pace/speed per sport over the provided activity list."""
     totals = {s: {"km": 0.0, "min": 0.0} for s in SPORTS}
     for a in activities:
         sport = a.get("type", "other")
@@ -122,7 +123,6 @@ def _avg_paces(activities: list[dict]) -> dict:
 
 
 def _recent_sessions(activities: list[dict], n: int = 15) -> list[dict]:
-    """Compact summary of the most recent sessions for AI context."""
     _FIELDS = ["date", "name", "description", "type", "workout_category",
                "distance_km", "duration_min", "hr_avg", "hr_max",
                "aerobic_te", "anaerobic_te"]
@@ -157,5 +157,11 @@ def _hr_zones(activities: list[dict], max_hr: int) -> dict:
 
 
 if __name__ == "__main__":
-    metrics = calculate_metrics()
-    print(json.dumps(metrics, indent=2))
+    import sys
+    if len(sys.argv) != 2:
+        print("Usage: python -m metrics.calculator <telegram_user_id>")
+        sys.exit(1)
+    from config import get_user_paths
+    p = get_user_paths(int(sys.argv[1]))
+    result = calculate_metrics(p)
+    print(json.dumps(result, indent=2))

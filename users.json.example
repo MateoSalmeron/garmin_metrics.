@@ -1,0 +1,12 @@
+{
+  "123456789": {
+    "name": "Mateo",
+    "garmin_email": "mateo@example.com",
+    "garmin_password": "your_garmin_password"
+  },
+  "987654321": {
+    "name": "Laura",
+    "garmin_email": "laura@example.com",
+    "garmin_password": "lauras_garmin_password"
+  }
+}
