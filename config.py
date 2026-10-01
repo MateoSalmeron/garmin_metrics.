@@ -19,6 +19,7 @@ PENDING_PLAN       = TRAINING_PLANS_DIR / "pending.txt"
 CURRENT_DIET       = DIET_PLANS_DIR / "current.txt"
 CURRENT_ANALYSIS   = ANALYSIS_DIR / "current.txt"
 PROMPTS_DIR        = BASE_DIR / "ai" / "prompts"
+MODEL_OVERRIDE_FILE = DATA_DIR / "model_override.txt"
 
 for _d in [ACTIVITIES_DIR, METRICS_DIR, TRAINING_PLANS_DIR, DIET_PLANS_DIR, ANALYSIS_DIR, RACES_DIR, HISTORY_DIR]:
     _d.mkdir(parents=True, exist_ok=True)

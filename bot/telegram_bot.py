@@ -16,7 +16,10 @@ from telegram.ext import (
     filters,
 )
 
-from ai.layer import ask_claude, build_prompt
+from ai.layer import (
+    ask_claude, build_prompt, get_active_model, model_label,
+    set_model_override, clear_model_override, get_override_alias, MODELS,
+)
 from races.recorder import build_race_result, load_all_races, save_race
 from config import (
     CONVERSATION_FILE,
@@ -138,8 +141,9 @@ async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     try:
         await _typing(update, context)
-        prompt = build_prompt("status")
-        await _send_long(update.message, ask_claude(prompt))
+        template = "status"
+        prompt = build_prompt(template)
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
     except Exception as e:
         log.exception("estado failed")
         await update.message.reply_text(_friendly_error(e))
@@ -160,7 +164,7 @@ async def cmd_analizar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             template = "analysis"
         await _typing(update, context)
         prompt = build_prompt(template, extra=extra)
-        result = ask_claude(prompt)
+        result = ask_claude(prompt, model=get_active_model(template))
         CURRENT_ANALYSIS.write_text(result)
         await _send_long(update.message, result)
     except Exception as e:
@@ -180,8 +184,9 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         extra = {"next_a_race": next_race}
         if next_race:
             extra["weeks_until_race"] = _weeks_until(next_race["date"])
-        prompt = build_prompt("summary", extra=extra)
-        await _send_long(update.message, ask_claude(prompt))
+        template = "summary"
+        prompt = build_prompt(template, extra=extra)
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
     except Exception as e:
         log.exception("resumen failed")
         await update.message.reply_text(_friendly_error(e))
@@ -203,8 +208,9 @@ async def cmd_semana(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         if next_race:
             extra["next_a_race"] = next_race
             extra["weeks_until_race"] = _weeks_until(next_race["date"])
-        prompt = build_prompt("weekly", extra=extra if extra else None)
-        await _send_long(update.message, ask_claude(prompt))
+        template = "weekly"
+        prompt = build_prompt(template, extra=extra if extra else None)
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
     except Exception as e:
         log.exception("semana failed")
         await update.message.reply_text(_friendly_error(e))
@@ -223,8 +229,9 @@ async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if next_race:
             extra["next_a_race"] = next_race
             extra["weeks_until_race"] = _weeks_until(next_race["date"])
-        prompt = build_prompt("today", extra=extra)
-        await _send_long(update.message, ask_claude(prompt))
+        template = "today"
+        prompt = build_prompt(template, extra=extra)
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
     except Exception as e:
         log.exception("hoy failed")
         await update.message.reply_text(_friendly_error(e))
@@ -269,7 +276,7 @@ async def cmd_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if instructions:
             extra["athlete_instructions"] = instructions
         prompt = build_prompt(template, extra=extra)
-        plan_text = ask_claude(prompt)
+        plan_text = ask_claude(prompt, model=get_active_model(template))
         PENDING_PLAN.write_text(plan_text)
         _history_clear()
         _history_append("assistant", plan_text)
@@ -311,8 +318,9 @@ async def cmd_dieta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text("Generando propuesta nutricional semanal...")
         await _typing(update, context)
         extra = {"journal_recent": _load_journal_recent(7)}
-        prompt = build_prompt("diet", extra=extra)
-        diet_text = ask_claude(prompt)
+        template = "diet"
+        prompt = build_prompt(template, extra=extra)
+        diet_text = ask_claude(prompt, model=get_active_model(template))
         CURRENT_DIET.write_text(diet_text)
         _history_clear()
         _history_append("assistant", diet_text)
@@ -340,8 +348,9 @@ async def cmd_alerta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     try:
         await _typing(update, context)
-        prompt = build_prompt("overtraining")
-        await _send_long(update.message, ask_claude(prompt))
+        template = "overtraining"
+        prompt = build_prompt(template)
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
     except Exception as e:
         log.exception("alerta failed")
         await update.message.reply_text(_friendly_error(e))
@@ -497,6 +506,58 @@ async def cmd_resultados(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
+async def cmd_modelo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show or change which Claude model answers each command.
+
+    Usage:
+      /modelo            → show current mode and available models
+      /modelo opus5      → force Opus 5.5 for every command
+      /modelo sonnet5    → force Sonnet 5.5 for every command
+      /modelo haiku      → force Haiku 4.5 for every command
+      /modelo auto       → back to automatic routing per command
+    """
+    arg = (context.args[0].strip().lower() if context.args else "")
+
+    if not arg:
+        current = get_override_alias()
+        lines = ["*Modelos disponibles:*\n"]
+        seen_ids = set()
+        for alias, model_id in MODELS.items():
+            if model_id in seen_ids:
+                continue
+            seen_ids.add(model_id)
+            lines.append(f"`{alias}` — {model_label(model_id)}")
+        lines.append("")
+        if current:
+            lines.append(f"Modo actual: fijado en `{current}` ({model_label(MODELS[current])})")
+        else:
+            lines.append("Modo actual: *automático* (cada comando usa el modelo más adecuado)")
+        lines.append("\nUso: /modelo <alias>  o  /modelo auto")
+        if not os.getenv("USE_API", "false").lower() == "true":
+            lines.append("\n⚠️ Estás en modo POC (`claude --print`) — el modelo lo decide tu sesión de Claude Code, no este ajuste. Activa `USE_API=true` para que /modelo tenga efecto.")
+        await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+        return
+
+    if arg == "auto":
+        clear_model_override()
+        await update.message.reply_text("✓ Modo automático activado — cada comando usa el modelo más adecuado.")
+        return
+
+    if arg not in MODELS:
+        await update.message.reply_text(
+            f"Modelo desconocido: `{arg}`.\nUsa /modelo para ver la lista de alias disponibles.",
+            parse_mode="Markdown",
+        )
+        return
+
+    set_model_override(arg)
+    await update.message.reply_text(
+        f"✓ Modelo fijado: `{arg}` ({model_label(MODELS[arg])}) para todos los comandos.\n"
+        "Escribe /modelo auto para volver al routing automático.",
+        parse_mode="Markdown",
+    )
+
+
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (
         "*Comandos disponibles:*\n\n"
@@ -517,6 +578,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "🏅 /resultados — Historial de resultados\n"
         "✍️ /registrar\\_carrera — Guardar resultado de una carrera\n\n"
         "📝 /nota <texto> — Sensación post-entreno\n\n"
+        "🧠 /modelo — Ver o cambiar el modelo de IA (auto/haiku/sonnet5/opus5)\n\n"
         "💬 *Chat libre* — Cualquier pregunta con contexto completo"
     )
     await update.message.reply_text(text, parse_mode="Markdown")
@@ -537,9 +599,10 @@ async def handle_free_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             extra["next_a_race"] = next_race
             extra["weeks_until_race"] = _weeks_until(next_race["date"])
 
-        history = _history_get(max_exchanges=5, max_hours=4)
-        prompt   = build_prompt("chat", extra=extra, history=history)
-        response = ask_claude(prompt)
+        history  = _history_get(max_exchanges=5, max_hours=4)
+        template = "chat"
+        prompt   = build_prompt(template, extra=extra, history=history)
+        response = ask_claude(prompt, model=get_active_model(template))
         _history_append("assistant", response)
         await _send_long(update.message, response)
     except Exception as e:
@@ -579,6 +642,7 @@ def main() -> None:
     app.add_handler(CommandHandler("ver_dieta",     cmd_ver_dieta))
     app.add_handler(CommandHandler("alerta",        cmd_alerta))
     app.add_handler(CommandHandler("nota",          cmd_nota))
+    app.add_handler(CommandHandler("modelo",        cmd_modelo))
     app.add_handler(CommandHandler("carreras",          cmd_carreras))
     app.add_handler(CommandHandler("nueva_carrera",     cmd_nueva_carrera))
     app.add_handler(CommandHandler("resultados",        cmd_resultados))

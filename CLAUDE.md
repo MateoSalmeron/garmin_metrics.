@@ -96,6 +96,7 @@ Garmin Connect (last 6 months)
 | `/resultados` | Past race history |
 | `/registrar_carrera` | `nombre\|fecha\|distancia\|tiempo[\|pos][\|notas]` |
 | `/nota <text>` | Add journal entry — AI reads it as context |
+| `/modelo [alias\|auto]` | Show or override which Claude model answers each command (API mode only) |
 | `/help` | Command list |
 | free chat | Any question — full context + conversation history |
 
@@ -111,9 +112,24 @@ Requires Claude Code CLI installed and authenticated locally. Timeout: 180s.
 
 **Production** (`USE_API=true`):
 ```python
-client.messages.create(model="claude-sonnet-4-6", max_tokens=4096, ...)
+client.messages.create(model=<routed or overridden model>, max_tokens=4096, ...)
 ```
 Docker always sets `USE_API=true` (ENV in Dockerfile).
+
+### Model selection (API mode only)
+
+Each command auto-routes to the model best suited to it. Defined in `ai/layer.py` (`MODELS` + `_CMD_ROUTING`):
+
+| Model | Alias | Used for |
+|-------|-------|----------|
+| Haiku 4.5 | `haiku` | `/estado`, `/alerta` — quick, cheap |
+| Sonnet 5.5 | `sonnet5` | `/semana`, `/hoy`, `/resumen`, `/dieta`, free chat — balanced |
+| Opus 5.5 | `opus5` | `/analizar`, `/plan` — deep reasoning |
+| Fable 5.1 | `fable` | not auto-routed — override only |
+
+`/modelo <alias>` in Telegram overrides the routing for **all** commands (persisted in `data/model_override.txt`). `/modelo auto` restores automatic routing. `/modelo` with no args shows current mode + available aliases.
+
+POC mode (`claude --print`) ignores this entirely — the model is whatever the local Claude Code session uses. `/modelo` warns the user of this when `USE_API=false`.
 
 ### What `build_prompt()` always injects
 

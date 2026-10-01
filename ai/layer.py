@@ -1,10 +1,12 @@
 """AI layer — the only file that knows how AI is called.
 
-POC:        uses `claude --print` (no API key needed)
+POC:        uses `claude --print` (no API key needed, model fixed by CLI session)
 Production: swap _call_claude_api() and set USE_API=true in .env
 
-To switch: change USE_API to true and set ANTHROPIC_API_KEY in .env.
-Nothing else in the codebase needs to change.
+Model selection (API mode only):
+  - Each command routes automatically to the best model for the task.
+  - /modelo <alias> in Telegram overrides for all commands until reset.
+  - /modelo auto restores automatic routing.
 """
 
 import json
@@ -12,19 +14,98 @@ import os
 import subprocess
 from datetime import date as _date
 
-from config import CURRENT_METRICS, CURRENT_PLAN, PENDING_PLAN, PROFILE_FILE, PROMPTS_DIR
+from config import (
+    CURRENT_METRICS, CURRENT_PLAN, PENDING_PLAN,
+    PROFILE_FILE, PROMPTS_DIR, MODEL_OVERRIDE_FILE,
+)
 from races.recorder import load_all_races
 
 USE_API = os.getenv("USE_API", "false").lower() == "true"
 
-_DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_DAY_NAMES    = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 _DAY_NAMES_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
+# ── Model catalog ─────────────────────────────────────────────────────────────
 
-def ask_claude(prompt: str) -> str:
-    """Send a prompt to Claude and return the response string."""
+MODELS: dict[str, str] = {
+    # Haiku — fastest, cheapest; good for quick checks
+    "haiku":   "claude-haiku-4-5-20251001",
+    # Sonnet 5.5 — balanced intelligence + speed; default for most commands
+    "sonnet5": "claude-sonnet-5-5",
+    "sonnet":  "claude-sonnet-5-5",
+    # Opus 5.5 — deepest reasoning; for analysis and plan generation
+    "opus5":   "claude-opus-5-5",
+    "opus55":  "claude-opus-5-5",
+    "opus":    "claude-opus-5-5",
+    # Fable 5.1 — narrative / creative (experimental)
+    "fable":   "claude-fable-5-1",
+}
+
+# Canonical alias shown to the user for each model ID
+_MODEL_LABELS: dict[str, str] = {
+    "claude-haiku-4-5-20251001": "Haiku 4.5",
+    "claude-sonnet-5-5":         "Sonnet 5.5",
+    "claude-opus-5-5":           "Opus 5.5",
+    "claude-fable-5-1":          "Fable 5.1",
+}
+
+# Automatic routing: template name → model alias
+_CMD_ROUTING: dict[str, str] = {
+    "status":          "haiku",    # quick 5-line check
+    "overtraining":    "haiku",    # simple fatigue detection
+    "weekly":          "sonnet5",  # weekly plan from existing plan
+    "today":           "sonnet5",  # daily workout detail
+    "summary":         "sonnet5",  # fitness summary + predictions
+    "diet":            "sonnet5",  # weekly nutrition plan
+    "chat":            "sonnet5",  # free conversation
+    "analysis":        "opus5",    # deep 6-month analysis
+    "analysis_update": "opus5",    # incremental analysis update
+    "plan":            "opus5",    # full season plan generation
+    "plan_update":     "opus5",    # plan update with recent training
+}
+_DEFAULT_MODEL_ALIAS = "sonnet5"
+
+
+def get_active_model(template_name: str) -> str:
+    """Return the model ID to use: override if set, else routing, else default."""
+    if MODEL_OVERRIDE_FILE.exists():
+        alias = MODEL_OVERRIDE_FILE.read_text().strip()
+        if alias in MODELS:
+            return MODELS[alias]
+    alias = _CMD_ROUTING.get(template_name, _DEFAULT_MODEL_ALIAS)
+    return MODELS[alias]
+
+
+def set_model_override(alias: str) -> None:
+    MODEL_OVERRIDE_FILE.write_text(alias)
+
+
+def clear_model_override() -> None:
+    if MODEL_OVERRIDE_FILE.exists():
+        MODEL_OVERRIDE_FILE.unlink()
+
+
+def get_override_alias() -> str | None:
+    """Return the current override alias, or None if in auto mode."""
+    if not MODEL_OVERRIDE_FILE.exists():
+        return None
+    alias = MODEL_OVERRIDE_FILE.read_text().strip()
+    return alias if alias in MODELS else None
+
+
+def model_label(model_id: str) -> str:
+    return _MODEL_LABELS.get(model_id, model_id)
+
+
+# ── Public API ────────────────────────────────────────────────────────────────
+
+def ask_claude(prompt: str, model: str | None = None) -> str:
+    """Send a prompt to Claude and return the response string.
+
+    model: a model ID string (from MODELS dict). Ignored in POC/CLI mode.
+    """
     if USE_API:
-        return _call_claude_api(prompt)
+        return _call_claude_api(prompt, model=model)
     return _call_claude_print(prompt)
 
 
@@ -50,7 +131,6 @@ def build_prompt(
     if PROFILE_FILE.exists():
         parts.append(f"\n## Athlete profile\n{PROFILE_FILE.read_text()}")
 
-    # Prefer pending plan (being refined) over the saved one
     plan_file = PENDING_PLAN if PENDING_PLAN.exists() else CURRENT_PLAN
     if plan_file.exists():
         label = "Training plan (pending approval)" if PENDING_PLAN.exists() else "Current training plan"
@@ -67,7 +147,7 @@ def build_prompt(
         lines = []
         for msg in history:
             role    = "Usuario" if msg["role"] == "user" else "Asistente"
-            content = msg["content"][:600]  # trim very long messages
+            content = msg["content"][:600]
             lines.append(f"[{role}]: {content}")
         parts.append(f"\n## Conversación reciente\n" + "\n".join(lines))
 
@@ -85,14 +165,12 @@ def _month_es(m: int) -> str:
 # ── POC implementation ────────────────────────────────────────────────────────
 
 def _call_claude_print(prompt: str) -> str:
-    # Pass prompt via stdin to avoid OS "Argument list too long" (E2BIG)
-    # when the context grows large (6 months data + races + plan + history).
     result = subprocess.run(
         ["claude", "--print"],
         input=prompt,
         capture_output=True,
         text=True,
-        timeout=300,  # 5 min — complex plans/analysis can take a while
+        timeout=300,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "claude returned no output")
@@ -102,14 +180,13 @@ def _call_claude_print(prompt: str) -> str:
     return output
 
 
-# ── Production implementation (Phase 4) ──────────────────────────────────────
+# ── Production implementation ─────────────────────────────────────────────────
 
-def _call_claude_api(prompt: str) -> str:
-    import anthropic  # only imported when USE_API=true
-
-    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+def _call_claude_api(prompt: str, model: str | None = None) -> str:
+    import anthropic
+    client   = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
     response = client.messages.create(
-        model="claude-sonnet-4-6",
+        model=model or MODELS[_DEFAULT_MODEL_ALIAS],
         max_tokens=4096,
         messages=[{"role": "user", "content": prompt}],
     )
