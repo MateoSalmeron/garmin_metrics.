@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 
 from dotenv import load_dotenv
 from telegram import Update
@@ -19,6 +19,7 @@ from telegram.ext import (
 from ai.layer import (
     ask_claude, build_prompt, get_active_model, model_label,
     set_model_override, clear_model_override, get_override_alias, MODELS,
+    get_usage_summary, USE_API,
 )
 from races.recorder import build_race_result, load_all_races, save_race
 from config import (
@@ -143,7 +144,7 @@ async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _typing(update, context)
         template = "status"
         prompt = build_prompt(template)
-        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template), label=template))
     except Exception as e:
         log.exception("estado failed")
         await update.message.reply_text(_friendly_error(e))
@@ -164,7 +165,7 @@ async def cmd_analizar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             template = "analysis"
         await _typing(update, context)
         prompt = build_prompt(template, extra=extra)
-        result = ask_claude(prompt, model=get_active_model(template))
+        result = ask_claude(prompt, model=get_active_model(template), label=template)
         CURRENT_ANALYSIS.write_text(result)
         await _send_long(update.message, result)
     except Exception as e:
@@ -186,7 +187,7 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             extra["weeks_until_race"] = _weeks_until(next_race["date"])
         template = "summary"
         prompt = build_prompt(template, extra=extra)
-        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template), label=template))
     except Exception as e:
         log.exception("resumen failed")
         await update.message.reply_text(_friendly_error(e))
@@ -210,7 +211,7 @@ async def cmd_semana(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             extra["weeks_until_race"] = _weeks_until(next_race["date"])
         template = "weekly"
         prompt = build_prompt(template, extra=extra if extra else None)
-        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template), label=template))
     except Exception as e:
         log.exception("semana failed")
         await update.message.reply_text(_friendly_error(e))
@@ -231,7 +232,7 @@ async def cmd_hoy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             extra["weeks_until_race"] = _weeks_until(next_race["date"])
         template = "today"
         prompt = build_prompt(template, extra=extra)
-        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template), label=template))
     except Exception as e:
         log.exception("hoy failed")
         await update.message.reply_text(_friendly_error(e))
@@ -276,7 +277,7 @@ async def cmd_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if instructions:
             extra["athlete_instructions"] = instructions
         prompt = build_prompt(template, extra=extra)
-        plan_text = ask_claude(prompt, model=get_active_model(template))
+        plan_text = ask_claude(prompt, model=get_active_model(template), label=template)
         PENDING_PLAN.write_text(plan_text)
         _history_clear()
         _history_append("assistant", plan_text)
@@ -320,7 +321,7 @@ async def cmd_dieta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         extra = {"journal_recent": _load_journal_recent(7)}
         template = "diet"
         prompt = build_prompt(template, extra=extra)
-        diet_text = ask_claude(prompt, model=get_active_model(template))
+        diet_text = ask_claude(prompt, model=get_active_model(template), label=template)
         CURRENT_DIET.write_text(diet_text)
         _history_clear()
         _history_append("assistant", diet_text)
@@ -350,7 +351,7 @@ async def cmd_alerta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _typing(update, context)
         template = "overtraining"
         prompt = build_prompt(template)
-        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template)))
+        await _send_long(update.message, ask_claude(prompt, model=get_active_model(template), label=template))
     except Exception as e:
         log.exception("alerta failed")
         await update.message.reply_text(_friendly_error(e))
@@ -506,6 +507,39 @@ async def cmd_resultados(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
 
 
+async def cmd_uso(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Show token usage and estimated cost: today, last 24h, and all-time."""
+    if not USE_API:
+        await update.message.reply_text(
+            "⚠️ Estás en modo POC (`claude --print`) — no se registra consumo de tokens porque el CLI "
+            "no lo reporta.\nActiva `USE_API=true` (y /modelo) para ver estadísticas de uso.",
+            parse_mode="Markdown",
+        )
+        return
+
+    now         = datetime.now()
+    today_start = datetime.combine(date.today(), time.min)
+    last_24h    = get_usage_summary(now - timedelta(hours=24))
+    today       = get_usage_summary(today_start)
+    all_time    = get_usage_summary(datetime.min)
+
+    def section(title: str, summary: dict) -> list[str]:
+        t = summary["totals"]
+        out = [f"*{title}*", f"  {t['calls']} llamadas — {t['input_tokens']:,} in / {t['output_tokens']:,} out — *${t['cost_usd']:.2f}*"]
+        for model_id, m in sorted(summary["by_model"].items(), key=lambda kv: -kv[1]["cost_usd"]):
+            out.append(f"    • {model_label(model_id)}: {m['calls']}x — ${m['cost_usd']:.2f}")
+        return out
+
+    lines = ["*💰 Consumo de tokens (Anthropic API):*\n"]
+    lines += section("Hoy", today)
+    lines.append("")
+    lines += section("Últimas 24h", last_24h)
+    lines.append("")
+    lines += section("Total histórico", all_time)
+
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+
 async def cmd_modelo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show or change which Claude model answers each command.
 
@@ -578,7 +612,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "🏅 /resultados — Historial de resultados\n"
         "✍️ /registrar\\_carrera — Guardar resultado de una carrera\n\n"
         "📝 /nota <texto> — Sensación post-entreno\n\n"
-        "🧠 /modelo — Ver o cambiar el modelo de IA (auto/haiku/sonnet5/opus5)\n\n"
+        "🧠 /modelo — Ver o cambiar el modelo de IA (auto/haiku/sonnet5/opus5)\n"
+        "💰 /uso — Consumo de tokens y coste estimado (hoy/24h/total)\n\n"
         "💬 *Chat libre* — Cualquier pregunta con contexto completo"
     )
     await update.message.reply_text(text, parse_mode="Markdown")
@@ -602,7 +637,7 @@ async def handle_free_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         history  = _history_get(max_exchanges=5, max_hours=4)
         template = "chat"
         prompt   = build_prompt(template, extra=extra, history=history)
-        response = ask_claude(prompt, model=get_active_model(template))
+        response = ask_claude(prompt, model=get_active_model(template), label=template)
         _history_append("assistant", response)
         await _send_long(update.message, response)
     except Exception as e:
@@ -643,6 +678,7 @@ def main() -> None:
     app.add_handler(CommandHandler("alerta",        cmd_alerta))
     app.add_handler(CommandHandler("nota",          cmd_nota))
     app.add_handler(CommandHandler("modelo",        cmd_modelo))
+    app.add_handler(CommandHandler("uso",           cmd_uso))
     app.add_handler(CommandHandler("carreras",          cmd_carreras))
     app.add_handler(CommandHandler("nueva_carrera",     cmd_nueva_carrera))
     app.add_handler(CommandHandler("resultados",        cmd_resultados))

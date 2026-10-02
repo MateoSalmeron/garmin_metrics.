@@ -97,6 +97,7 @@ Garmin Connect (last 6 months)
 | `/registrar_carrera` | `nombre\|fecha\|distancia\|tiempo[\|pos][\|notas]` |
 | `/nota <text>` | Add journal entry — AI reads it as context |
 | `/modelo [alias\|auto]` | Show or override which Claude model answers each command (API mode only) |
+| `/uso` | Token usage + estimated cost: today, last 24h, all-time, broken down by model (API mode only) |
 | `/help` | Command list |
 | free chat | Any question — full context + conversation history |
 
@@ -130,6 +131,10 @@ Each command auto-routes to the model best suited to it. Defined in `ai/layer.py
 `/modelo <alias>` in Telegram overrides the routing for **all** commands (persisted in `data/model_override.txt`). `/modelo auto` restores automatic routing. `/modelo` with no args shows current mode + available aliases.
 
 POC mode (`claude --print`) ignores this entirely — the model is whatever the local Claude Code session uses. `/modelo` warns the user of this when `USE_API=false`.
+
+### Token usage tracking (API mode only)
+
+Every `_call_claude_api()` call logs `{ts, model, input_tokens, output_tokens, command}` as a JSON line to `data/usage_log.jsonl`. `get_usage_summary(since)` in `ai/layer.py` aggregates totals and per-model cost using the `PRICING` table (USD per 1M tokens, kept in sync with `MODELS`). `/uso` in Telegram shows today / last 24h / all-time cost, broken down by model. POC mode has no token data (the CLI doesn't report usage) — `/uso` tells the user this instead of showing zeros.
 
 ### What `build_prompt()` always injects
 

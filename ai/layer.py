@@ -13,10 +13,11 @@ import json
 import os
 import subprocess
 from datetime import date as _date
+from datetime import datetime
 
 from config import (
     CURRENT_METRICS, CURRENT_PLAN, PENDING_PLAN,
-    PROFILE_FILE, PROMPTS_DIR, MODEL_OVERRIDE_FILE,
+    PROFILE_FILE, PROMPTS_DIR, MODEL_OVERRIDE_FILE, USAGE_LOG_FILE,
 )
 from races.recorder import load_all_races
 
@@ -47,6 +48,14 @@ _MODEL_LABELS: dict[str, str] = {
     "claude-sonnet-5-5":         "Sonnet 5.5",
     "claude-opus-5-5":           "Opus 5.5",
     "claude-fable-5-1":          "Fable 5.1",
+}
+
+# USD per 1M tokens: (input, output)
+PRICING: dict[str, tuple[float, float]] = {
+    "claude-haiku-4-5-20251001": (1.00, 5.00),
+    "claude-sonnet-5-5":         (2.00, 10.00),
+    "claude-opus-5-5":           (4.00, 20.00),
+    "claude-fable-5-1":          (10.00, 50.00),
 }
 
 # Automatic routing: template name → model alias
@@ -97,15 +106,66 @@ def model_label(model_id: str) -> str:
     return _MODEL_LABELS.get(model_id, model_id)
 
 
+def _log_usage(model: str, input_tokens: int, output_tokens: int, label: str | None) -> None:
+    entry = {
+        "ts":             datetime.now().isoformat(),
+        "model":          model,
+        "input_tokens":   input_tokens,
+        "output_tokens":  output_tokens,
+        "command":        label,
+    }
+    with USAGE_LOG_FILE.open("a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def get_usage_summary(since: datetime) -> dict:
+    """Aggregate logged token usage (and estimated cost) since the given datetime."""
+    totals   = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "calls": 0}
+    by_model: dict[str, dict] = {}
+
+    if not USAGE_LOG_FILE.exists():
+        return {"totals": totals, "by_model": by_model}
+
+    for line in USAGE_LOG_FILE.read_text().splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+            ts = datetime.fromisoformat(entry["ts"])
+        except Exception:
+            continue
+        if ts < since:
+            continue
+
+        model = entry["model"]
+        in_tok, out_tok = entry["input_tokens"], entry["output_tokens"]
+        price_in, price_out = PRICING.get(model, (0.0, 0.0))
+        cost = (in_tok / 1_000_000) * price_in + (out_tok / 1_000_000) * price_out
+
+        totals["input_tokens"]  += in_tok
+        totals["output_tokens"] += out_tok
+        totals["cost_usd"]      += cost
+        totals["calls"]         += 1
+
+        m = by_model.setdefault(model, {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "calls": 0})
+        m["input_tokens"]  += in_tok
+        m["output_tokens"] += out_tok
+        m["cost_usd"]      += cost
+        m["calls"]         += 1
+
+    return {"totals": totals, "by_model": by_model}
+
+
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def ask_claude(prompt: str, model: str | None = None) -> str:
+def ask_claude(prompt: str, model: str | None = None, label: str | None = None) -> str:
     """Send a prompt to Claude and return the response string.
 
     model: a model ID string (from MODELS dict). Ignored in POC/CLI mode.
+    label: command name, logged alongside token usage for the /uso breakdown.
     """
     if USE_API:
-        return _call_claude_api(prompt, model=model)
+        return _call_claude_api(prompt, model=model, label=label)
     return _call_claude_print(prompt)
 
 
@@ -182,12 +242,14 @@ def _call_claude_print(prompt: str) -> str:
 
 # ── Production implementation ─────────────────────────────────────────────────
 
-def _call_claude_api(prompt: str, model: str | None = None) -> str:
+def _call_claude_api(prompt: str, model: str | None = None, label: str | None = None) -> str:
     import anthropic
-    client   = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    client         = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    resolved_model = model or MODELS[_DEFAULT_MODEL_ALIAS]
     response = client.messages.create(
-        model=model or MODELS[_DEFAULT_MODEL_ALIAS],
+        model=resolved_model,
         max_tokens=4096,
         messages=[{"role": "user", "content": prompt}],
     )
+    _log_usage(resolved_model, response.usage.input_tokens, response.usage.output_tokens, label)
     return response.content[0].text
