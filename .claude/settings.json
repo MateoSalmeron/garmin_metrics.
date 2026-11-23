@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"from garmin.sync import _normalize, _infer_workout_category; from metrics.calculator import calculate_metrics; print\\('imports OK'\\)\")",
+      "Bash(PYTHONPATH=. .venv/bin/python -c \"from garmin.sync import _normalize, _infer_workout_category; from metrics.calculator import calculate_metrics; print\\('imports OK'\\)\")",
+      "Bash(PYTHONPATH=. .venv/bin/python -c \"from garmin.sync import sync_activities; from metrics.calculator import calculate_metrics; print\\('OK'\\)\")"
+    ]
+  }
+}
